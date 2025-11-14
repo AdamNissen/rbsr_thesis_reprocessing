@@ -1,32 +1,46 @@
 import os
 import re
+from pathlib import Path
 
 import pandas as pd
 import geopandas as gpd
 from shapely.geometry import Point
 
 # ----------------------------------------------------------------------
-# CONFIGURATION 
+# PATH SETUP (ROBUST TO CURRENT WORKING DIRECTORY)
+# ----------------------------------------------------------------------
+
+# Folder this script lives in: .../rbsr_thesis_reprocessing/scripts
+HERE = Path(__file__).resolve().parent
+
+# Repo root is the parent folder: .../rbsr_thesis_reprocessing
+PROJECT_ROOT = HERE.parent
+
+# Data directories (under the repo root, not under scripts/)
+DATA_RAW_DIR = PROJECT_ROOT / "data" / "raw"
+DATA_PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+
+# ----------------------------------------------------------------------
+# CONFIGURATION
 # ----------------------------------------------------------------------
 
 # Path to your Excel file with all unknowns
-INPUT_EXCEL = r"./data/raw/raw_2025_11_13.xlsx"  #
+INPUT_EXCEL = DATA_RAW_DIR / "raw_2025_11_13.xlsx"
 
 # Name of the sheet containing the unknowns (or set to None for the first sheet)
-SHEET_NAME = "Unknowns"  # 
+SHEET_NAME = "Unknowns"
 
 # Output folder where per-sample files will be written
-OUTPUT_DIR = r"./data/processed"
+OUTPUT_DIR = DATA_PROCESSED_DIR
 
 # Choose output format: "GPKG" or "SHP"
 OUTPUT_FORMAT = "GPKG"  # or "SHP"
 
 # Column names in the Excel file (update to match your headers)
-COL_ANALYSIS = "Analysis"   # Column A (e.g. "01A05A-1", "12A06_87")
-COL_RUN      = "Run Number"        # Column B
-COL_X        = "x (um)"       # Column C (x in micrometers)
-COL_Y        = "y (um)"       # Column D (y in micrometers)
-# Columns E–K will just ride along
+COL_ANALYSIS = "Analysis"      # Column A (e.g. "01A05A-1", "12A06_87")
+COL_RUN      = "Run Number"    # Column B
+COL_X        = "x (um)"        # Column C (x in micrometers)
+COL_Y        = "y (um)"        # Column D (y in micrometers)
 
 # CRS for thin section maps
 CRS = "EPSG:2220"
@@ -46,7 +60,6 @@ def extract_sample_id(analysis_value: str) -> str:
         return None
 
     s = str(analysis_value).strip()
-    # Find first occurrence of '-' or '_'
     for sep in ("-", "_"):
         if sep in s:
             return s.split(sep)[0]
@@ -68,10 +81,15 @@ def safe_filename(name: str) -> str:
 
 
 def main():
-    # Ensure output directory exists
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    # Ensure output directory exists (under repo root)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Read Excel
+    print(f"Project root: {PROJECT_ROOT}")
+    print(f"Reading Excel file: {INPUT_EXCEL} (sheet={SHEET_NAME!r})")
+
+    if not INPUT_EXCEL.exists():
+        raise FileNotFoundError(f"Input Excel file not found: {INPUT_EXCEL}")
+
     df = pd.read_excel(INPUT_EXCEL, sheet_name=SHEET_NAME)
 
     # Basic sanity check that key columns exist
@@ -83,39 +101,56 @@ def main():
             f"Available columns: {list(df.columns)}"
         )
 
+    print(f"Loaded {len(df)} rows from Excel.")
+
+    # Ensure X/Y are numeric
+    df[COL_X] = pd.to_numeric(df[COL_X], errors="coerce")
+    df[COL_Y] = pd.to_numeric(df[COL_Y], errors="coerce")
+
     # Add sample_id based on the analysis column
     df["sample_id"] = df[COL_ANALYSIS].apply(extract_sample_id)
 
     # Mirror the X coordinate (multiply by -1)
     df["X_flipped"] = -1 * df[COL_X]
 
-    # Drop rows without coordinates
-    df = df.dropna(subset=["X_flipped", COL_Y])
+    # Drop rows without coordinates or sample_id
+    before = len(df)
+    df = df.dropna(subset=["X_flipped", COL_Y, "sample_id"])
+    after = len(df)
+    dropped = before - after
+    if dropped > 0:
+        print(f"Dropped {dropped} rows with missing coords or sample_id.")
+
+    if df.empty:
+        print("No valid rows left after cleaning. Nothing to do.")
+        return
 
     # Group by sample_id and create one vector file per sample
+    unique_samples = df["sample_id"].nunique()
+    print(f"Found {unique_samples} unique samples.")
+    print(f"Writing outputs to: {OUTPUT_DIR}")
+
     for sample_id, sub in df.groupby("sample_id"):
         if sample_id is None:
             continue
 
         # Build geometry from flipped X and original Y
         geometry = [Point(xy) for xy in zip(sub["X_flipped"], sub[COL_Y])]
-
         gdf = gpd.GeoDataFrame(sub.copy(), geometry=geometry, crs=CRS)
 
-        # Construct file name
         safe_id = safe_filename(sample_id)
 
         if OUTPUT_FORMAT.upper() == "GPKG":
-            out_path = os.path.join(OUTPUT_DIR, f"{safe_id}.gpkg")
-            # layer name inside the gpkg
+            out_path = OUTPUT_DIR / f"{safe_id}.gpkg"
             layer_name = "spots"
             gdf.to_file(out_path, layer=layer_name, driver="GPKG")
-            print(f"Wrote {out_path} (layer: {layer_name})")
+            print(f"[{sample_id}] wrote {out_path} (layer: {layer_name}, n={len(gdf)})")
 
         elif OUTPUT_FORMAT.upper() == "SHP":
-            out_path = os.path.join(OUTPUT_DIR, f"{safe_id}.shp")
+            out_path = OUTPUT_DIR / f"{safe_id}.shp"
             gdf.to_file(out_path, driver="ESRI Shapefile")
-            print(f"Wrote {out_path}")
+            print(f"[{sample_id}] wrote {out_path} (n={len(gdf)})")
+
         else:
             raise ValueError("OUTPUT_FORMAT must be 'GPKG' or 'SHP'")
 
