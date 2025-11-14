@@ -1,0 +1,30 @@
+# Python venv
+.venv/
+env/
+
+# VS Code settings
+.vscode/
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Compiled files
+*.pyc
+__pycache__/
+
+# Data outputs and intermediate products
+data/processed/
+
+# Geo formats that can be re-generated
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.gpkg
+*.geojson
+
+# Excel or raw data you don't want public (optional)
+# You may choose to keep raw lab data private
+data/raw/
